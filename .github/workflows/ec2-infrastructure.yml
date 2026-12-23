@@ -1,0 +1,70 @@
+name: EC2 infrastructure
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: Review a plan or create/update the EC2 load balancer infrastructure
+        type: choice
+        options: [plan, apply]
+        default: plan
+        required: true
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: telugu-pickles-ec2-infrastructure
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ap-south-2
+  TF_IN_AUTOMATION: "true"
+  TF_INPUT: "false"
+  TF_VAR_alb_subnet_ids: ${{ vars.EC2_ALB_SUBNET_IDS }}
+  TF_STATE_BUCKET: ${{ vars.EC2_TF_STATE_BUCKET }}
+
+jobs:
+  terraform:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: ec2-production
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: projects/ec2-infrastructure
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.10.5
+          terraform_wrapper: false
+      - name: Validate configuration
+        env:
+          ROLE: ${{ secrets.AWS_ROLE_ARN }}
+        run: |
+          test -n "$ROLE" || { echo 'Missing AWS_ROLE_ARN secret'; exit 1; }
+          test -n "$TF_STATE_BUCKET" || { echo 'Missing EC2_TF_STATE_BUCKET variable'; exit 1; }
+          test -n "$TF_VAR_alb_subnet_ids" || { echo 'Missing EC2_ALB_SUBNET_IDS variable'; exit 1; }
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Verify AWS account
+        run: |
+          account=$(aws sts get-caller-identity --query Account --output text)
+          test "$account" = 224729365656 || { echo 'Wrong AWS account'; exit 1; }
+      - name: Initialize
+        run: terraform init -input=false -backend-config="bucket=$TF_STATE_BUCKET"
+      - name: Validate Terraform
+        run: |
+          terraform fmt -check -recursive
+          terraform validate
+      - name: Plan
+        run: terraform plan -lock-timeout=10m -out=tfplan -no-color
+      - name: Apply reviewed configuration
+        if: inputs.action == 'apply'
+        run: |
+          terraform apply -lock-timeout=10m -input=false tfplan
+          echo "Application URL: $(terraform output -raw application_url)" >> "$GITHUB_STEP_SUMMARY"

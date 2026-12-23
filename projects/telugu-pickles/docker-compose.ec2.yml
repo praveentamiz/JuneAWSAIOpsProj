@@ -1,0 +1,114 @@
+name: telugu-pickles-ec2
+
+x-node-service: &node-service
+  build:
+    context: ./services
+  restart: unless-stopped
+  networks: [backend]
+  depends_on:
+    postgres:
+      condition: service_healthy
+
+x-db-env: &db-env
+  PGHOST: postgres
+  PGPORT: "5432"
+  PGUSER: postgres
+  PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the server env file}
+  JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in the server env file}
+  LOG_LEVEL: info
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the server env file}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  auth-service:
+    <<: *node-service
+    build: { context: ./services, args: { SERVICE: auth-service } }
+    environment:
+      <<: *db-env
+      PORT: "4001"
+      DB_NAME: auth_db
+
+  catalog-service:
+    <<: *node-service
+    build: { context: ./services, args: { SERVICE: catalog-service } }
+    environment:
+      <<: *db-env
+      PORT: "4002"
+      DB_NAME: catalog_db
+
+  cart-service:
+    <<: *node-service
+    build: { context: ./services, args: { SERVICE: cart-service } }
+    environment:
+      <<: *db-env
+      PORT: "4003"
+      DB_NAME: cart_db
+      CATALOG_SERVICE_URL: http://catalog-service:4002
+
+  payment-service:
+    <<: *node-service
+    build: { context: ./services, args: { SERVICE: payment-service } }
+    environment:
+      <<: *db-env
+      PORT: "4005"
+      DB_NAME: payments_db
+
+  order-service:
+    <<: *node-service
+    build: { context: ./services, args: { SERVICE: order-service } }
+    depends_on:
+      postgres:
+        condition: service_healthy
+      payment-service:
+        condition: service_started
+    environment:
+      <<: *db-env
+      PORT: "4004"
+      DB_NAME: orders_db
+      CART_SERVICE_URL: http://cart-service:4003
+      CATALOG_SERVICE_URL: http://catalog-service:4002
+      PAYMENT_SERVICE_URL: http://payment-service:4005
+
+  gateway:
+    <<: *node-service
+    build: { context: ./services, args: { SERVICE: gateway } }
+    depends_on: [auth-service, catalog-service, cart-service, order-service, payment-service]
+    environment:
+      PORT: "8080"
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in the server env file}
+      AUTH_SERVICE_URL: http://auth-service:4001
+      CATALOG_SERVICE_URL: http://catalog-service:4002
+      CART_SERVICE_URL: http://cart-service:4003
+      ORDER_SERVICE_URL: http://order-service:4004
+      PAYMENT_SERVICE_URL: http://payment-service:4005
+    networks: [backend, frontend]
+
+  frontend:
+    build: ./frontend
+    environment:
+      GATEWAY_URL: http://gateway:8080
+    depends_on: [gateway]
+    ports:
+      - "3002:80"
+    networks: [frontend]
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+
+networks:
+  backend:
+  frontend:

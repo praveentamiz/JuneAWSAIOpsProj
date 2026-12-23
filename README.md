@@ -12,6 +12,7 @@
 > **The demo app is Telugu Pickles (తెలుగు పచ్చళ్ళు)**, an Indian veg & non-veg pickle store built as 6 microservices + React.
 > - Run it on your laptop: [`projects/telugu-pickles/LOCAL-SETUP.md`](projects/telugu-pickles/LOCAL-SETUP.md)
 > - Deploy it to AWS EKS with GitHub Actions + Argo CD: [`docs/CICD-EKS-GUIDE.md`](docs/CICD-EKS-GUIDE.md)
+> - Deploy it to an existing EC2 instance: [`projects/ec2-infrastructure/README.md`](projects/ec2-infrastructure/README.md)
 > - How it is designed, built and deployed: [`docs/telugu-pickles-system-design.html`](docs/telugu-pickles-system-design.html) (open in a browser)
 
 ---

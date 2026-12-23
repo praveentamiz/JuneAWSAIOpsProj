@@ -1,0 +1,94 @@
+name: Deploy Telugu Pickles to EC2
+
+on:
+  workflow_run:
+    workflows: [App CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: telugu-pickles-ec2-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main')
+    runs-on: ubuntu-latest
+    environment: ec2-production
+    timeout-minutes: 45
+    env:
+      DEPLOY_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+      INSTANCE_ID: i-0d091274026a5dda4
+      AWS_REGION: ap-south-2
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.DEPLOY_SHA }}
+          fetch-depth: 0
+      - name: Check that the release is current
+        run: |
+          git fetch origin main
+          git diff --quiet "$DEPLOY_SHA" origin/main -- projects/telugu-pickles .github/workflows/ci.yml .github/workflows/security.yml || { echo 'Application or CI changed since this release was tested'; exit 1; }
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Verify AWS account
+        run: |
+          account=$(aws sts get-caller-identity --query Account --output text)
+          test "$account" = 224729365656 || { echo 'Wrong AWS account'; exit 1; }
+      - name: Prepare SSH
+        env:
+          SSH_KEY: ${{ secrets.EC2_SSH_PRIVATE_KEY }}
+          KNOWN_HOSTS: ${{ secrets.EC2_SSH_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          test -n "$SSH_KEY" || { echo 'Missing EC2_SSH_PRIVATE_KEY secret'; exit 1; }
+          test -n "$KNOWN_HOSTS" || { echo 'Missing EC2_SSH_KNOWN_HOSTS secret'; exit 1; }
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/ec2_key
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/ec2_key ~/.ssh/known_hosts
+          host=$(aws ec2 describe-instances --instance-ids "$INSTANCE_ID" --query 'Reservations[0].Instances[0].PublicIpAddress' --output text)
+          test -n "$host" && test "$host" != None || { echo 'EC2 instance has no public IP'; exit 1; }
+          echo "EC2_HOST=$host" >> "$GITHUB_ENV"
+      - name: Transfer the release
+        run: |
+          set -euo pipefail
+          [[ "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ ]]
+          ssh_opts=(-i ~/.ssh/ec2_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o HostKeyAlias=telugu-pickles-ec2 -o ConnectTimeout=15)
+          ssh "${ssh_opts[@]}" "ubuntu@$EC2_HOST" "mkdir -p ~/telugu-pickles-ec2/releases/$DEPLOY_SHA"
+          tar -C projects/telugu-pickles -czf - frontend services docker-compose.ec2.yml | ssh "${ssh_opts[@]}" "ubuntu@$EC2_HOST" "tar -xzf - -C ~/telugu-pickles-ec2/releases/$DEPLOY_SHA"
+      - name: Build, deploy and verify
+        run: |
+          set -euo pipefail
+          ssh -i ~/.ssh/ec2_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o HostKeyAlias=telugu-pickles-ec2 -o ConnectTimeout=15 "ubuntu@$EC2_HOST" bash -s -- "$DEPLOY_SHA" <<'REMOTE'
+          set -euo pipefail
+          base="$HOME/telugu-pickles-ec2"
+          release="$base/releases/$1"
+          test -f "$base/.env" || { echo 'Create ~/telugu-pickles-ec2/.env first; see the EC2 deployment guide.'; exit 1; }
+          cd "$release"
+          compose=(docker compose --project-name telugu-pickles-ec2 --env-file "$base/.env" -f docker-compose.ec2.yml)
+          "${compose[@]}" config --quiet
+          "${compose[@]}" build
+          "${compose[@]}" up -d
+          for attempt in $(seq 1 36); do
+            if curl --fail --silent --show-error --max-time 5 http://127.0.0.1:3002/api/health >/dev/null; then
+              echo 'Application and API health check passed.'
+              exit 0
+            fi
+            sleep 5
+          done
+          "${compose[@]}" ps
+          echo 'Application did not become healthy on port 3002.' >&2
+          exit 1
+          REMOTE
+      - name: Deployment summary
+        run: echo 'EC2 application deployed. Once Terraform and DNS are ready, visit https://pickles.myshop.com.' >> "$GITHUB_STEP_SUMMARY"
