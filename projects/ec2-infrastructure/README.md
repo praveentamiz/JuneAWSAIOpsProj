@@ -1,5 +1,7 @@
 # Telugu Pickles on an existing EC2 instance
 
+For a new isolated instance and AWS load balancer address instead, see [`../ec2-isolated/README.md`](../ec2-isolated/README.md).
+
 This is a separate, opt-in deployment from the existing EKS setup. It targets AWS account `224729365656`, region `ap-south-2`, EC2 instance `i-0d091274026a5dda4`, and Route 53 hosted zone `Z092095834M3W9BNONKEN` for `pickles.myshop.com`.
 
 ```text

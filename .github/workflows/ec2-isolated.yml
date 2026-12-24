@@ -1,0 +1,158 @@
+name: Isolated EC2 deployment
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: Review infrastructure changes or apply and deploy the application
+        type: choice
+        options: [plan, apply]
+        default: plan
+        required: true
+
+permissions:
+  contents: write
+  id-token: write
+  security-events: write
+
+concurrency:
+  group: telugu-pickles-isolated
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/ci.yml
+    with:
+      checks_only: true
+    secrets: inherit
+    permissions:
+      contents: write
+      id-token: write
+      security-events: write
+
+  infrastructure-and-deploy:
+    needs: checks
+    runs-on: ubuntu-latest
+    environment: ec2-production
+    timeout-minutes: 60
+    env:
+      AWS_REGION: ap-south-2
+      STACK_NAME: telugu-pickles-isolated
+      RELEASE_SHA: ${{ github.sha }}
+      ACTION: ${{ inputs.action }}
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate inputs
+        env:
+          ROLE: ${{ secrets.AWS_ROLE_ARN }}
+        run: |
+          set -euo pipefail
+          test -n "$ROLE" || { echo 'Missing AWS_ROLE_ARN secret'; exit 1; }
+          case "$ACTION" in plan|apply) ;; *) echo 'Invalid action'; exit 1 ;; esac
+          [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          git fetch origin main
+          test "$(git rev-parse origin/main)" = "$RELEASE_SHA" || { echo 'Main changed; start a new run'; exit 1; }
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-duration-seconds: 3600
+      - name: Verify AWS account and select AMI
+        run: |
+          set -euo pipefail
+          test "$(aws sts get-caller-identity --query Account --output text)" = 224729365656 || { echo 'Wrong AWS account'; exit 1; }
+          if aws cloudformation describe-stacks --stack-name "$STACK_NAME" > stack.json 2> stack-error.txt; then
+            ami=$(jq -r '.Stacks[0].Parameters[]? | select(.ParameterKey == "UbuntuAmi") | .ParameterValue' stack.json)
+            if [ -z "$ami" ]; then
+              status=$(jq -r '.Stacks[0].StackStatus' stack.json)
+              test "$status" = REVIEW_IN_PROGRESS || { echo 'Existing stack is missing its AMI parameter'; exit 1; }
+              ami=$(aws ssm get-parameter --name /aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id --query Parameter.Value --output text)
+            fi
+          else
+            if ! grep -q 'does not exist' stack-error.txt; then cat stack-error.txt >&2; exit 1; fi
+            ami=$(aws ssm get-parameter --name /aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id --query Parameter.Value --output text)
+          fi
+          [[ "$ami" =~ ^ami-[0-9a-f]+$ ]] || { echo 'Invalid Ubuntu AMI'; exit 1; }
+          echo "UBUNTU_AMI=$ami" >> "$GITHUB_ENV"
+      - name: Review infrastructure plan
+        if: inputs.action == 'plan'
+        run: |
+          set -euo pipefail
+          aws cloudformation deploy --stack-name "$STACK_NAME" --template-file projects/ec2-isolated/infrastructure.yml \
+            --parameter-overrides "UbuntuAmi=$UBUNTU_AMI" --capabilities CAPABILITY_IAM \
+            --no-execute-changeset --no-fail-on-empty-changeset
+          echo 'Review the CloudFormation change set in the AWS console. An apply run creates a fresh change set.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Apply infrastructure
+        if: inputs.action == 'apply'
+        run: |
+          set -euo pipefail
+          aws cloudformation deploy --stack-name "$STACK_NAME" --template-file projects/ec2-isolated/infrastructure.yml \
+            --parameter-overrides "UbuntuAmi=$UBUNTU_AMI" --capabilities CAPABILITY_IAM --no-fail-on-empty-changeset
+      - name: Upload application release
+        if: inputs.action == 'apply'
+        run: |
+          set -euo pipefail
+          aws cloudformation describe-stacks --stack-name "$STACK_NAME" > stack.json
+          output() { jq -er --arg key "$1" '.Stacks[0].Outputs[] | select(.OutputKey == $key) | .OutputValue' stack.json; }
+          instance=$(output InstanceId)
+          bucket=$(output ReleaseBucket)
+          target_group=$(output TargetGroupArn)
+          url=$(output ApplicationUrl)
+          [[ "$instance" =~ ^i-[0-9a-f]+$ ]]
+          [[ "$bucket" =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ ]]
+          tar -C projects/telugu-pickles -czf application.tar.gz frontend services docker-compose.ec2.yml
+          digest=$(sha256sum application.tar.gz | cut -d' ' -f1)
+          aws s3 cp application.tar.gz "s3://$bucket/releases/$RELEASE_SHA/application.tar.gz" --no-progress
+          aws s3 cp projects/ec2-isolated/deploy.sh "s3://$bucket/releases/$RELEASE_SHA/deploy.sh" --no-progress
+          echo "INSTANCE_ID=$instance" >> "$GITHUB_ENV"
+          echo "RELEASE_BUCKET=$bucket" >> "$GITHUB_ENV"
+          echo "RELEASE_DIGEST=$digest" >> "$GITHUB_ENV"
+          echo "TARGET_GROUP=$target_group" >> "$GITHUB_ENV"
+          echo "APPLICATION_URL=$url" >> "$GITHUB_ENV"
+      - name: Deploy through Systems Manager
+        if: inputs.action == 'apply'
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          test "$(git rev-parse origin/main)" = "$RELEASE_SHA" || { echo 'Main changed; start a new run'; exit 1; }
+          online=false
+          for attempt in $(seq 1 60); do
+            status=$(aws ssm describe-instance-information --filters "Key=InstanceIds,Values=$INSTANCE_ID" --query 'InstanceInformationList[0].PingStatus' --output text)
+            if [ "$status" = Online ]; then online=true; break; fi
+            sleep 10
+          done
+          test "$online" = true || { echo 'Instance did not come online in Systems Manager'; exit 1; }
+          command="cloud-init status --wait && aws s3 cp s3://$RELEASE_BUCKET/releases/$RELEASE_SHA/deploy.sh /tmp/telugu-pickles-deploy-$RELEASE_SHA.sh --region $AWS_REGION --no-progress && bash /tmp/telugu-pickles-deploy-$RELEASE_SHA.sh $RELEASE_BUCKET $RELEASE_SHA $RELEASE_DIGEST $AWS_REGION"
+          params=$(jq -nc --arg command "$command" '{commands: [$command], executionTimeout: ["2400"]}')
+          command_id=$(aws ssm send-command --instance-ids "$INSTANCE_ID" --document-name AWS-RunShellScript --parameters "$params" --timeout-seconds 2400 --query 'Command.CommandId' --output text)
+          for attempt in $(seq 1 160); do
+            if result=$(aws ssm get-command-invocation --command-id "$command_id" --instance-id "$INSTANCE_ID" 2> invocation-error.txt); then
+              status=$(jq -r .Status <<< "$result")
+              case "$status" in
+                Success) echo 'Instance deployment succeeded'; break ;;
+                Failed|Cancelled|TimedOut|Cancelling) jq -r '.StandardOutputContent, .StandardErrorContent' <<< "$result"; exit 1 ;;
+                Pending|InProgress|Delayed) ;;
+                *) echo "Unexpected Systems Manager status: $status"; exit 1 ;;
+              esac
+            elif ! grep -q InvocationDoesNotExist invocation-error.txt; then
+              cat invocation-error.txt >&2; exit 1
+            fi
+            sleep 15
+          done
+          test "${status:-}" = Success || { echo 'Systems Manager deployment timed out'; exit 1; }
+      - name: Verify load balancer
+        if: inputs.action == 'apply'
+        run: |
+          set -euo pipefail
+          healthy=false
+          for attempt in $(seq 1 40); do
+            state=$(aws elbv2 describe-target-health --target-group-arn "$TARGET_GROUP" --targets "Id=$INSTANCE_ID,Port=3002" --query 'TargetHealthDescriptions[0].TargetHealth.State' --output text)
+            if [ "$state" = healthy ] && curl --fail --silent --show-error --max-time 10 "$APPLICATION_URL/api/health" >/dev/null; then healthy=true; break; fi
+            sleep 15
+          done
+          test "$healthy" = true || { echo 'Load balancer did not become healthy'; exit 1; }
+          echo "Application URL: $APPLICATION_URL (HTTP only; demo data only)" >> "$GITHUB_STEP_SUMMARY"
