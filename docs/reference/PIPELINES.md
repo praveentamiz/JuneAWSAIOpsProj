@@ -63,7 +63,7 @@ No AWS keys are stored in GitHub. Each job that needs AWS:
 | `trivy` | Trivy 0.76.1, pinned by image digest | `package-lock.json` CVEs + secrets in files | a **CRITICAL** CVE that has a fixed version |
 | `trivy` | Trivy `config` | Kubernetes YAML, Terraform, Dockerfiles | never (report only) |
 
-Results also go to **Security → Code scanning** as SARIF. Trivy downloads its vulnerability database from ECR Public, which avoids GHCR rate limits.
+Results also go to **Security → Code scanning** as SARIF. Trivy tries ECR Public first, then the Google Container Registry mirror and GHCR if a registry is rate-limited or temporarily unavailable. The scan still fails if no database can be downloaded.
 
 **Why Gitleaks scans the whole history:** a secret removed in a later commit is still in the repository and should be treated as leaked. Rotate it, don't just delete it.
 

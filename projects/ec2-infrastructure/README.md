@@ -53,6 +53,8 @@ The OIDC role must trust this repository and its `ec2-production` environment. E
 4. Run **Deploy Telugu Pickles to EC2** manually on `main` for the first deployment. Thereafter it runs when **App CI** succeeds for a main-branch push, provided application and CI files have not changed since that tested commit. Both workflows require environment approval when configured. The EC2 workflow checks out the source and builds images on the server; those images are not the ECR images scanned in App CI.
 5. Check the workflow's health check and the ALB target health in AWS. When DNS and certificate validation complete, open **https://pickles.myshop.com**. Do not use `:3002` in the public URL.
 
+Alternatively, run **EC2 complete pipeline** on `main`: choose `plan` to run checks and review infrastructure changes, then choose `apply` to rerun checks, create a fresh plan, apply it, and deploy to EC2. An apply run generates and applies a new plan without pausing for a second review; environment approval, if configured, happens before that plan. The checks-only CI run does not publish images or deploy to EKS. The same secrets, variables, prerequisites, and AWS costs above apply.
+
 The deployment uses a dedicated Compose project and volume. It does not publish Prometheus or Grafana; use the existing EKS observability setup separately. It does not delete old release directories, so monitor disk usage. A failed deployment is reported; rollback is not automatic. To roll back, deliberately deploy a known-good release with its Compose file and the same project name and env file; account for database compatibility.
 
 ## Troubleshooting

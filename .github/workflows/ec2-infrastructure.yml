@@ -9,6 +9,12 @@ on:
         options: [plan, apply]
         default: plan
         required: true
+  workflow_call:
+    inputs:
+      action:
+        description: Plan or apply EC2 infrastructure
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -43,7 +49,9 @@ jobs:
       - name: Validate configuration
         env:
           ROLE: ${{ secrets.AWS_ROLE_ARN }}
+          ACTION: ${{ inputs.action }}
         run: |
+          case "$ACTION" in plan|apply) ;; *) echo 'Invalid infrastructure action'; exit 1 ;; esac
           test -n "$ROLE" || { echo 'Missing AWS_ROLE_ARN secret'; exit 1; }
           test -n "$TF_STATE_BUCKET" || { echo 'Missing EC2_TF_STATE_BUCKET variable'; exit 1; }
           test -n "$TF_VAR_alb_subnet_ids" || { echo 'Missing EC2_ALB_SUBNET_IDS variable'; exit 1; }

@@ -1,0 +1,63 @@
+name: EC2 complete pipeline
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: Review the infrastructure plan or apply it and deploy
+        type: choice
+        options: [plan, apply]
+        default: plan
+        required: true
+
+permissions:
+  contents: write
+  security-events: write
+  id-token: write
+
+concurrency:
+  group: telugu-pickles-ec2-complete
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate branch
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require main
+        env:
+          REF: ${{ github.ref }}
+        run: test "$REF" = refs/heads/main || { echo 'Run this workflow on main'; exit 1; }
+
+  checks:
+    name: Application checks
+    needs: validate
+    uses: ./.github/workflows/ci.yml
+    with:
+      checks_only: true
+    secrets: inherit
+    permissions:
+      contents: write
+      security-events: write
+      id-token: write
+
+  infrastructure:
+    name: EC2 infrastructure
+    needs: checks
+    uses: ./.github/workflows/ec2-infrastructure.yml
+    with:
+      action: ${{ inputs.action }}
+    secrets: inherit
+    permissions:
+      contents: read
+      id-token: write
+
+  deploy:
+    name: Deploy application
+    if: inputs.action == 'apply'
+    needs: infrastructure
+    uses: ./.github/workflows/ec2-deploy.yml
+    secrets: inherit
+    permissions:
+      contents: read
+      id-token: write

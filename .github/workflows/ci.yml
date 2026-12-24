@@ -23,6 +23,13 @@ on:
       - "projects/telugu-pickles/**"
       - ".github/workflows/ci.yml"
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      checks_only:
+        description: Run tests and scans without publishing images or deploying to EKS
+        type: boolean
+        default: false
+        required: false
 
 permissions:
   contents: read
@@ -36,6 +43,8 @@ env:
   IMAGE_TAG: ${{ github.sha }}
   TRIVY_IMAGE: aquasec/trivy:0.76.1@sha256:790fd66d1697395d8693d1acaa1ea702406a20f109b6fc7bac8db623eca6c06c
   TRIVY_DB: public.ecr.aws/aquasecurity/trivy-db:2
+  TRIVY_DB_MIRROR: mirror.gcr.io/aquasec/trivy-db:2
+  TRIVY_DB_GHCR: ghcr.io/aquasecurity/trivy-db:2
   # push + deploy only for main (push or manual run), never for pull requests
   RELEASE: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
 
@@ -79,8 +88,12 @@ jobs:
       - id: check
         env:
           ROLE: ${{ secrets.AWS_ROLE_ARN }}
+          CHECKS_ONLY: ${{ inputs.checks_only }}
         run: |
-          if [ -n "$ROLE" ]; then
+          if [ "$CHECKS_ONLY" = 'true' ]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Checks-only mode: image publishing and EKS deployment are disabled."
+          elif [ -n "$ROLE" ]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
@@ -130,11 +143,11 @@ jobs:
       - name: Trivy image scan (fail on fixable CRITICAL)
         run: |
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY_IMAGE" image "$LOCAL_IMAGE" \
-            --db-repository "$TRIVY_DB" --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed \
-            --exit-code 0 --no-progress
+            --db-repository "$TRIVY_DB" --db-repository "$TRIVY_DB_MIRROR" --db-repository "$TRIVY_DB_GHCR" \
+            --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 0 --no-progress
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY_IMAGE" image "$LOCAL_IMAGE" \
-            --db-repository "$TRIVY_DB" --scanners vuln --severity CRITICAL --ignore-unfixed \
-            --exit-code 1 --quiet
+            --db-repository "$TRIVY_DB" --db-repository "$TRIVY_DB_MIRROR" --db-repository "$TRIVY_DB_GHCR" \
+            --scanners vuln --severity CRITICAL --ignore-unfixed --exit-code 1 --quiet
 
       - name: Configure AWS credentials
         if: env.RELEASE == 'true' && needs.aws.outputs.enabled == 'true'
