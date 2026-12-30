@@ -33,22 +33,22 @@ generatorOptions:
 images:
   - name: telugu-pickles/frontend
     newName: 224729365656.dkr.ecr.ap-south-2.amazonaws.com/telugu-pickles/frontend
-    newTag: "706bba04d355f8da18cbe348610f789a50dcdfe3"
+    newTag: "bd3f103f64c870e74503d7ad3f03aee5a98788f6"
   - name: telugu-pickles/gateway
     newName: 224729365656.dkr.ecr.ap-south-2.amazonaws.com/telugu-pickles/gateway
-    newTag: "706bba04d355f8da18cbe348610f789a50dcdfe3"
+    newTag: "bd3f103f64c870e74503d7ad3f03aee5a98788f6"
   - name: telugu-pickles/auth-service
     newName: 224729365656.dkr.ecr.ap-south-2.amazonaws.com/telugu-pickles/auth-service
-    newTag: "706bba04d355f8da18cbe348610f789a50dcdfe3"
+    newTag: "bd3f103f64c870e74503d7ad3f03aee5a98788f6"
   - name: telugu-pickles/catalog-service
     newName: 224729365656.dkr.ecr.ap-south-2.amazonaws.com/telugu-pickles/catalog-service
-    newTag: "706bba04d355f8da18cbe348610f789a50dcdfe3"
+    newTag: "bd3f103f64c870e74503d7ad3f03aee5a98788f6"
   - name: telugu-pickles/cart-service
     newName: 224729365656.dkr.ecr.ap-south-2.amazonaws.com/telugu-pickles/cart-service
-    newTag: "706bba04d355f8da18cbe348610f789a50dcdfe3"
+    newTag: "bd3f103f64c870e74503d7ad3f03aee5a98788f6"
   - name: telugu-pickles/order-service
     newName: 224729365656.dkr.ecr.ap-south-2.amazonaws.com/telugu-pickles/order-service
-    newTag: "706bba04d355f8da18cbe348610f789a50dcdfe3"
+    newTag: "bd3f103f64c870e74503d7ad3f03aee5a98788f6"
   - name: telugu-pickles/payment-service
     newName: 224729365656.dkr.ecr.ap-south-2.amazonaws.com/telugu-pickles/payment-service
-    newTag: "706bba04d355f8da18cbe348610f789a50dcdfe3"
+    newTag: "bd3f103f64c870e74503d7ad3f03aee5a98788f6"
