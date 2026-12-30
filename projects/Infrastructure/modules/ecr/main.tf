@@ -6,7 +6,7 @@ resource "aws_ecr_repository" "repos" {
   for_each = toset(var.repositories)
 
   name         = each.value
-  force_delete = true # allow `terraform destroy` even when images exist (demo convenience)
+  force_delete = false # allow `terraform destroy` even when images exist (demo convenience)
 
   image_scanning_configuration {
     scan_on_push = true # basic vulnerability scan on every push
